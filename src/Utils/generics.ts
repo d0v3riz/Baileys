@@ -2,7 +2,7 @@ import { Boom } from '@hapi/boom'
 import { createHash, randomBytes } from 'crypto'
 import type Long from 'long'
 import { proto } from '../../WAProto/index.js'
-const baileysVersion = [2, 3000, 1043857760]
+const baileysVersion = [2, 3000, 1056616254]
 import type {
 	BaileysEventEmitter,
 	BaileysEventMap,
@@ -237,7 +237,7 @@ export const bindWaitForConnectionUpdate = (ev: BaileysEventEmitter) => bindWait
  * Use to ensure your WA connection is always on the latest version
  */
 export const fetchLatestBaileysVersion = async (options: RequestInit = {}) => {
-	const URL = 'https://raw.githubusercontent.com/WhiskeySockets/Baileys/master/src/Defaults/index.ts'
+	const URL = 'https://raw.githubusercontent.com/d0v3riz/Baileys/master/src/Defaults/index.ts'
 	try {
 		const response = await fetch(URL, {
 			dispatcher: options.dispatcher,
