@@ -96,7 +96,13 @@ try {
 	const packResult = spawnSync(
 		'npm',
 		['pack', `${name}@${version}`, '--silent', '--pack-destination', tmpDir],
-		{ stdio: ['ignore', 'pipe', 'inherit'], encoding: 'utf8', timeout: 120_000 }
+		{
+			stdio: ['ignore', 'pipe', 'inherit'],
+			encoding: 'utf8',
+			timeout: 120_000,
+			// Windows exposes npm as npm.cmd, which spawn cannot execute without a shell.
+			shell: process.platform === 'win32'
+		}
 	)
 	if (packResult.error) {
 		// ENOENT => npm not on PATH; ETIMEDOUT => the 120s registry timeout fired.
