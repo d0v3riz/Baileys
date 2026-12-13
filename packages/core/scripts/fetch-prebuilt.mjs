@@ -132,7 +132,11 @@ try {
 	mkdirSync(distDir, { recursive: true })
 	mkdirSync(pkgDir, { recursive: true })
 
-	const tarResult = spawnSync('tar', ['-xzf', tarballPath, '-C', tmpDir], {
+	// Run tar from tmpDir with a bare filename: an absolute Windows path ("C:\\...") is
+	// parsed by GNU tar as a remote host ("Cannot connect to C:"), and backslashes are
+	// escape characters. A relative name avoids both without platform-specific flags.
+	const tarResult = spawnSync('tar', ['-xzf', tarballName], {
+		cwd: tmpDir,
 		stdio: 'inherit',
 		timeout: 120_000
 	})
