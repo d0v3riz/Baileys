@@ -11,7 +11,6 @@ decoded-ws.json
 # typedoc output for any package
 packages/*/docs/api/
 lib
-.git-install-prepared
 messages*.json
 node_modules
 output.csv

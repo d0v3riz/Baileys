@@ -3,8 +3,8 @@
 // workspace whose library lives in packages/baileys, so a bare
 // `npm install github:d0v3riz/Baileys` would otherwise install the private monorepo root.
 // Build the library here and point the root package's `main` at its output before npm packs it.
-import { execFileSync, spawnSync } from 'node:child_process'
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import { readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -26,19 +26,9 @@ if (rootPkg.version !== libPkg.version) {
 	)
 }
 
-const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim()
-const state = [
-	git('rev-parse', 'HEAD'),
-	git('status', '--porcelain', '--', 'packages/baileys', 'packages/core', 'packages/libsignal', 'packages/proto')
-].join('\n')
-
-const marker = join(root, '.git-install-prepared')
-const built = join(root, 'packages/baileys/lib/index.js')
-if (existsSync(built) && existsSync(marker) && readFileSync(marker, 'utf8') === state) {
-	console.log('[git-install] library already built for this commit.')
-	process.exit(0)
-}
-
+// npm runs prepare twice for a git dependency: once from its own install and once while
+// packing the tarball. Building both times is cheap compared with trying to detect staleness
+// in a clone that may not even have a .git directory.
 const run = (command, args) => {
 	// npm runs lifecycle scripts with npm_config_* variables; strip them so pnpm does not
 	// inherit npm's --force / --include settings.
@@ -68,5 +58,4 @@ run('corepack', ['pnpm', 'install', '--frozen-lockfile', '--ignore-scripts'])
 // pnpm 10 starts cmd.exe without /c for lifecycle scripts on this Windows setup; its
 // shell emulator runs the same scripts correctly.
 run('corepack', ['pnpm', '--config.shell-emulator=true', 'build'])
-writeFileSync(marker, state)
 console.log('[git-install] built packages/baileys for the root package.')
