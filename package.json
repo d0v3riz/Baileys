@@ -1,5 +1,6 @@
 {
   "name": "@d0v3riz/baileys",
+  "version": "7.2.1",
   "private": true,
   "type": "module",
   "description": "Monorepo for the Baileys WhatsApp Web library and its WebAssembly bridge",
@@ -8,6 +9,14 @@
     "url": "git@github.com:d0v3riz/Baileys.git"
   },
   "license": "MIT",
+  "main": "packages/baileys/lib/index.js",
+  "types": "packages/baileys/lib/index.d.ts",
+  "files": [
+    "packages/baileys/lib/**/*",
+    "packages/baileys/WAProto/**/*",
+    "packages/baileys/engine-requirements.js",
+    "scripts/postinstall.mjs"
+  ],
   "scripts": {
     "api-gate": "pnpm --filter baileys api-gate",
     "build": "pnpm --filter libsignal build && pnpm --filter baileys build",
@@ -19,7 +28,46 @@
     "lint:fix": "pnpm --filter baileys lint:fix",
     "format": "pnpm --filter baileys format",
     "example": "pnpm --filter baileys example",
-    "postinstall": "node packages/core/scripts/fetch-prebuilt.mjs"
+    "prepare": "node scripts/prepare-git-install.mjs",
+    "preinstall": "node ./packages/baileys/engine-requirements.js",
+    "postinstall": "node scripts/postinstall.mjs"
+  },
+  "dependencies": {
+    "@cacheable/node-cache": "^1.4.0",
+    "@d0v3riz/ws": "^8.13.0",
+    "@hapi/boom": "^9.1.3",
+    "async-mutex": "^0.5.0",
+    "baileys-core": "^0.6.1",
+    "libsignal": "^7.0.1",
+    "long": "^5.2.3",
+    "lru-cache": "^11.1.0",
+    "pino": "^9.6",
+    "protococktail": "^3.1058448691.0",
+    "ws": "^8.21.0"
+  },
+  "peerDependencies": {
+    "audio-decode": "^2.1.3 || ^3.0.0 || ^4.0.0",
+    "better-sqlite3": "^11.0.0 || ^12.11.1",
+    "jimp": "^1.6.1",
+    "link-preview-js": "^3.0.0 || ^4.0.4",
+    "sharp": "*"
+  },
+  "peerDependenciesMeta": {
+    "audio-decode": {
+      "optional": true
+    },
+    "better-sqlite3": {
+      "optional": true
+    },
+    "jimp": {
+      "optional": true
+    },
+    "link-preview-js": {
+      "optional": true
+    },
+    "sharp": {
+      "optional": true
+    }
   },
   "pnpm": {
     "overrides": {

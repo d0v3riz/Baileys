@@ -15,13 +15,10 @@ export enum XWAPaths {
 	xwa2_newsletter_delete_v2 = 'xwa2_newsletter_delete_v2',
 	xwa2_fetch_account_reachout_timelock = 'xwa2_fetch_account_reachout_timelock',
 	xwa2_message_capping_info = 'xwa2_message_capping_info',
-<<<<<<< HEAD:src/Types/Mex.ts
-	xwa2_newsletter_subscribed = 'xwa2_newsletter_subscribed'
-=======
+	xwa2_newsletter_subscribed = 'xwa2_newsletter_subscribed',
 	xwa2_group_update_property = 'xwa2_group_update_property',
 	xwa_product_catalog_get_product_catalog = 'xwa_product_catalog_get_product_catalog',
 	xwa_product_catalog_get_collections = 'xwa_product_catalog_get_collections'
->>>>>>> upstream/master:packages/baileys/src/Types/Mex.ts
 }
 
 export enum QueryIds {
@@ -39,16 +36,13 @@ export enum QueryIds {
 	DELETE = '30062808666639665',
 	REACHOUT_TIMELOCK = '23983697327930364',
 	MESSAGE_CAPPING_INFO = '24503548349331633',
-<<<<<<< HEAD:src/Types/Mex.ts
-	SUBSCRIBED = '6388546374527196'
-=======
+	SUBSCRIBED = '6388546374527196',
 	/** WAWebMexUpdateGroupPropertyJobMutation */
 	GROUP_UPDATE_PROPERTY = '9418211574894172',
 	/** WAWebQueryCatalogQuery */
 	CATALOG = '29516483177936279',
 	/** WAWebQueryProductCollectionsQuery */
 	CATALOG_COLLECTIONS = '29398139243143451'
->>>>>>> upstream/master:packages/baileys/src/Types/Mex.ts
 }
 export type NewsletterUpdate = {
 	name?: string

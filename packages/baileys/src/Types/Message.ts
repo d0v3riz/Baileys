@@ -488,24 +488,8 @@ export type MiscMessageGenerationOptions = MinimalRelayOptions & {
 	timestamp?: Date
 	/** the message you want to quote */
 	quoted?: WAMessage
-<<<<<<< HEAD:src/Types/Message.ts
-    /** additional contextInfo */
-    contextInfo?: proto.IMessageContextInfo
-    /** disappearing messages settings */
-    ephemeralExpiration?: number | string
-    /** timeout for media upload to WA server */
-    mediaUploadTimeoutMs?: number
-    /** jid list of participants for status@broadcast */
-    statusJidList?: string[]
-    /** backgroundcolor for status */
-    backgroundColor?: string
-    /** font type for status */
-    font?: number
-    /** if it is broadcast */
-    broadcast?: boolean
-	/** custom message id */
-	messageId?: string
-=======
+	/** additional contextInfo */
+	contextInfo?: proto.IMessageContextInfo
 	/** disappearing messages settings */
 	ephemeralExpiration?: number | string
 	/**
@@ -532,7 +516,8 @@ export type MiscMessageGenerationOptions = MinimalRelayOptions & {
 	 * also gets a mention notice. Include the people who should see the status in `statusJidList`.
 	 */
 	statusMentions?: string[]
->>>>>>> upstream/master:packages/baileys/src/Types/Message.ts
+	/** custom message id */
+	messageId?: string
 }
 export type MessageGenerationOptionsFromContent = MiscMessageGenerationOptions & {
 	userJid: string
