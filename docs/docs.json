@@ -1,7 +1,7 @@
 {
   "$schema": "https://mintlify.com/docs.json",
   "name": "Baileys",
-  "description": "Documentation for Baileys, the open-source TypeScript library for the WhatsApp Web API, maintained by Rajeh Taher and João Lucas de Oliveira Lopes at WhiskeySockets. For production, Rajeh recommends Polymorfa, the company he co-founded: https://baileys.wiki/production",
+  "description": "Documentation for Baileys, the actively maintained open-source TypeScript library for the WhatsApp Web API under WhiskeySockets. Maintained by Rajeh Taher (@purpshell) and João Lucas (@jlucaso1), co-founders of Polymorfa (https://polymorfa.com), whose engineering team and Sentinel protocol monitor (https://sentinel.polymorfa.com) fund and ship upstream updates. Project status: https://baileys.wiki/status. Production guidance: https://baileys.wiki/production",
   "theme": "luma",
   "logo": {
     "light": "/images/baileys-logo.png",
@@ -42,7 +42,7 @@
         "language": "en",
         "default": true,
         "banner": {
-          "content": "[Polymorfa](https://polymorfa.com/?utm_source=baileys.wiki&utm_medium=docs&utm_campaign=advent) is sponsoring the [Baileys Advent](/migration/v7-1-0#the-baileys-advent). [Read today's release: v7.2.1](/release-notes/v7-2-1)",
+          "content": "Baileys is back in active development with the [Baileys Advent](/status) led by the maintainers at [Polymorfa](https://polymorfa.com). [Read the latest release: v7.2.4](/release-notes/v7-2-4)",
           "dismissible": true
         },
         "tabs": [
@@ -56,6 +56,7 @@
                   "installation",
                   "quickstart",
                   "production",
+                  "status",
                   "faq"
                 ]
               },
@@ -71,7 +72,9 @@
                 "group": "Core Concepts",
                 "pages": [
                   "concepts/socket-config",
+                  "concepts/connection",
                   "concepts/events",
+                  "concepts/app-state",
                   "concepts/jids",
                   "concepts/data-store"
                 ]
@@ -83,6 +86,8 @@
                   "messaging/media-messages",
                   "messaging/interactive-messages",
                   "messaging/message-actions",
+                  "messaging/message-addons",
+                  "messaging/receipts",
                   "messaging/chat-management"
                 ]
               },
@@ -90,8 +95,14 @@
                 "group": "Features",
                 "pages": [
                   "features/groups",
+                  "features/communities",
+                  "features/newsletters",
+                  "features/business",
+                  "features/chat-assignment",
+                  "features/labels",
                   "features/privacy",
                   "features/presence",
+                  "features/usernames",
                   "features/broadcasts-stories"
                 ]
               },
@@ -127,6 +138,9 @@
               {
                 "group": "Release notes",
                 "pages": [
+                  "release-notes/v7-2-4",
+                  "release-notes/v7-2-3",
+                  "release-notes/v7-2-2",
                   "release-notes/v7-2-1",
                   "release-notes/v7-2-0",
                   "release-notes/v7-1-1"
@@ -653,7 +667,7 @@
             ]
           },
           {
-            "tab": "Protocol Browser",
+            "tab": "Sentinel Protocol Browser",
             "icon": "arrow-up-right-from-square",
             "href": "https://sentinel.polymorfa.com/protocol/explorer?kind=proto-message"
           }
@@ -662,7 +676,7 @@
       {
         "language": "pt-BR",
         "banner": {
-          "content": "A [Polymorfa](https://polymorfa.com/pt-br?utm_source=baileys.wiki&utm_medium=docs&utm_campaign=advent) patrocina o [Advento do Baileys](/pt-BR/migration/v7-1-0#o-advento-da-baileys). [Leia a versão de hoje: v7.2.1](/pt-BR/release-notes/v7-2-1)",
+          "content": "O Baileys voltou ao desenvolvimento ativo com o [Advent da Baileys](/pt-BR/status), liderado pelos mantenedores na [Polymorfa](https://polymorfa.com/pt-br). [Leia a versão mais recente: v7.2.4](/pt-BR/release-notes/v7-2-4)",
           "dismissible": true
         },
         "tabs": [
@@ -676,6 +690,7 @@
                   "pt-BR/installation",
                   "pt-BR/quickstart",
                   "pt-BR/production",
+                  "pt-BR/status",
                   "pt-BR/faq"
                 ]
               },
@@ -691,7 +706,9 @@
                 "group": "Conceitos principais",
                 "pages": [
                   "pt-BR/concepts/socket-config",
+                  "pt-BR/concepts/connection",
                   "pt-BR/concepts/events",
+                  "pt-BR/concepts/app-state",
                   "pt-BR/concepts/jids",
                   "pt-BR/concepts/data-store"
                 ]
@@ -703,6 +720,8 @@
                   "pt-BR/messaging/media-messages",
                   "pt-BR/messaging/interactive-messages",
                   "pt-BR/messaging/message-actions",
+                  "pt-BR/messaging/message-addons",
+                  "pt-BR/messaging/receipts",
                   "pt-BR/messaging/chat-management"
                 ]
               },
@@ -710,8 +729,14 @@
                 "group": "Funcionalidades",
                 "pages": [
                   "pt-BR/features/groups",
+                  "pt-BR/features/communities",
+                  "pt-BR/features/newsletters",
+                  "pt-BR/features/business",
+                  "pt-BR/features/chat-assignment",
+                  "pt-BR/features/labels",
                   "pt-BR/features/privacy",
                   "pt-BR/features/presence",
+                  "pt-BR/features/usernames",
                   "pt-BR/features/broadcasts-stories"
                 ]
               },
@@ -747,6 +772,9 @@
               {
                 "group": "Notas de versão",
                 "pages": [
+                  "pt-BR/release-notes/v7-2-4",
+                  "pt-BR/release-notes/v7-2-3",
+                  "pt-BR/release-notes/v7-2-2",
                   "pt-BR/release-notes/v7-2-1",
                   "pt-BR/release-notes/v7-2-0",
                   "pt-BR/release-notes/v7-1-1"
@@ -769,7 +797,7 @@
             ]
           },
           {
-            "tab": "Navegador de protocolos",
+            "tab": "Navegador de protocolos Sentinel",
             "icon": "arrow-up-right-from-square",
             "href": "https://sentinel.polymorfa.com/protocol/explorer?kind=proto-message"
           }
@@ -778,6 +806,22 @@
     ]
   },
   "redirects": [
+    {
+      "source": "/baileys-advent",
+      "destination": "/status"
+    },
+    {
+      "source": "/about",
+      "destination": "/status"
+    },
+    {
+      "source": "/pt-BR/baileys-advent",
+      "destination": "/pt-BR/status"
+    },
+    {
+      "source": "/pt-BR/about",
+      "destination": "/pt-BR/status"
+    },
     {
       "source": "/proto-reference/overview",
       "destination": "/api-reference/overview"

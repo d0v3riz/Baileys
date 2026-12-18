@@ -100,6 +100,8 @@ const response = await sock.groupGetInviteInfo(code)
 const response = await sock.groupAcceptInviteV4(jid, groupInviteMessage)
 ```
 
+O primeiro argumento é o JID de quem enviou, ou a key completa da mensagem de convite. Com a key completa, o Baileys também emite um `messages.update` que marca o convite como usado. Para cancelar um convite que você enviou, chame `groupRevokeInviteV4(groupJid, invitedJid)`.
+
 ## Consultar metadados do grupo
 
 ```typescript
@@ -129,6 +131,22 @@ const response = await sock.groupFetchAllParticipating()
 ```
 
 ## Aprovações de entrada
+
+Quando `joinApprovalMode` está ativo em um grupo, novos membros precisam ser aprovados antes de participar.
+
+### Ativar ou desativar a aprovação de entrada
+
+```typescript
+await sock.groupJoinApprovalMode(jid, 'on') // or 'off'
+```
+
+Pedidos novos e retirados chegam no evento `group.join-request`. `action` é `created`, `revoked` ou `rejected`, e `method` diz como a pessoa pediu para entrar: `invite_link`, `linked_group_join` ou `non_admin_add`. Em `revoked` e `rejected`, `method` é `undefined`.
+
+```typescript
+sock.ev.on('group.join-request', ({ id, participant, action, method }) => {
+  console.log(`${participant} ${action} a request to join ${id} via ${method}`)
+})
+```
 
 ### Listar pedidos pendentes
 
@@ -172,6 +190,28 @@ await sock.groupMemberAddMode(
 | --- | --- |
 | `all_member_add` | Qualquer membro pode adicionar |
 | `admin_add` | Apenas admins podem adicionar |
+
+## Tags de membro
+
+Uma tag de membro é um rótulo curto que cada membro define para si mesmo em um grupo. Defina a sua própria tag com `updateMemberLabel`. O Baileys mantém os primeiros 30 caracteres. Passe uma string vazia para remover a sua tag.
+
+```typescript
+await sock.updateMemberLabel(jid, 'Moderator')
+```
+
+Quando um membro define ou remove a própria tag, o Baileys emite `group.member-tag.update`. `label` é uma string vazia quando o membro removeu a tag.
+
+```typescript
+sock.ev.on('group.member-tag.update', ({ groupId, participant, label }) => {
+    if (label) {
+        console.log(`${participant} in ${groupId} is now tagged "${label}"`)
+    } else {
+        console.log(`${participant} in ${groupId} removed their tag`)
+    }
+})
+```
+
+`participantAlt` é o outro JID do membro (número de telefone ou LID), quando o WhatsApp o inclui.
 
 ## Enviar o histórico de mensagens a novos membros
 

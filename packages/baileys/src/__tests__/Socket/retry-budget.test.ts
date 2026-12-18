@@ -1,6 +1,7 @@
 import { jest } from '@jest/globals'
 import P from 'pino'
 import { AbstractSocketClient } from '../../Socket/Client/types'
+import type { CacheStore } from '../../Types'
 import type { BinaryNode } from '../../WABinary'
 
 /** In-memory socket client: never connects, records every frame the socket sends */
@@ -66,7 +67,16 @@ const retryReceipt = (id: string, count: number, moreIds: string[] = []): Binary
 	]
 })
 
-const setup = (maxMsgRetryCount: number) => {
+const undecryptable = (id: string): BinaryNode => ({
+	tag: 'message',
+	attrs: { from: CONTACT_DEVICE, id, type: 'text', t: SENT_AT },
+	content: [{ tag: 'enc', attrs: { type: 'msg', v: '2' }, content: new Uint8Array([1]) }]
+})
+
+const setup = (
+	maxMsgRetryCount: number,
+	{ retryManager = false, cache }: { retryManager?: boolean; cache?: CacheStore } = {}
+) => {
 	const creds = initAuthCreds()
 	creds.me = { id: ME_PN, lid: ME_LID, name: 'Me' }
 	const sock = makeWASocket({
@@ -74,7 +84,8 @@ const setup = (maxMsgRetryCount: number) => {
 		logger: P({ level: 'silent' }),
 		markOnlineOnConnect: false,
 		maxMsgRetryCount,
-		enableRecentMessageCache: false,
+		enableRecentMessageCache: retryManager,
+		msgRetryCounterCache: cache,
 		getMessage: async () => ({ conversation: 'hello' }),
 		auth: { creds, keys: { get: async () => ({}), set: async () => {} } },
 		// a session exists for every device; encryption itself is not under test
@@ -118,6 +129,19 @@ const setup = (maxMsgRetryCount: number) => {
 
 	return {
 		receive: (node: BinaryNode) => handleReceipt!(node),
+		requestRetry: (id: string) => sock.sendRetryRequest(undecryptable(id)),
+		/** retry receipts sent so far */
+		retryReceiptNodes: async () => {
+			await pump()
+			return sentNodes.filter(node => node.tag === 'receipt' && node.attrs.type === 'retry')
+		},
+		/** retry counts of the retry receipts sent so far */
+		requested: async () => {
+			await pump()
+			return sentNodes
+				.filter(node => node.tag === 'receipt' && node.attrs.type === 'retry')
+				.map(node => Number((node.content as BinaryNode[])[0]!.attrs.count))
+		},
 		/** ids of the messages resent so far, one entry per resend */
 		resent: async () => {
 			await pump()
@@ -157,4 +181,107 @@ describe('retry receipt resend budget', () => {
 			await client.end()
 		}
 	})
+})
+
+describe.each([{ retryManager: true }, { retryManager: false }])('retry request limit, %j', ({ retryManager }) => {
+	it('does not start over when the same message keeps failing', async () => {
+		const client = setup(3, { retryManager })
+		try {
+			for (let i = 0; i < 8; i++) {
+				await client.requestRetry('MSG_A')
+			}
+
+			expect(await client.requested()).toEqual([1, 2, 3])
+		} finally {
+			await client.end()
+		}
+	})
+
+	it('continues from the count in msgRetryCounterCache after a reconnect', async () => {
+		const data = new Map<string, unknown>()
+		const cache: CacheStore = {
+			get: <T>(key: string) => data.get(key) as T | undefined,
+			set: (key, value) => void data.set(key, value),
+			del: key => void data.delete(key),
+			flushAll: () => data.clear()
+		}
+		const first = setup(3, { retryManager, cache })
+		await first.requestRetry('MSG_A')
+		await first.requestRetry('MSG_A')
+		await first.end()
+
+		const second = setup(3, { retryManager, cache })
+		try {
+			await second.requestRetry('MSG_A')
+			await second.requestRetry('MSG_A')
+			expect(await second.requested()).toEqual([3])
+		} finally {
+			await second.end()
+		}
+	})
+
+	it('honours a custom msgRetryCounterCache returning maxMsgRetryCount to suppress retries and resends', async () => {
+		const suppressAll: CacheStore = {
+			get: <T>() => 3 as T,
+			set: () => {},
+			del: () => {},
+			flushAll: () => {}
+		}
+		const client = setup(3, { retryManager, cache: suppressAll })
+		try {
+			await client.requestRetry('MSG_SUPPRESS')
+			await client.receive(retryReceipt('MSG_SUPPRESS', 1))
+
+			expect(await client.requested()).toEqual([])
+			expect(await client.resent()).toEqual([])
+		} finally {
+			await client.end()
+		}
+	})
+
+	it('keeps distinct retry counts for concurrent retries of the same message', async () => {
+		const data = new Map<string, unknown>()
+		const asyncCache: CacheStore = {
+			get: async <T>(key: string) => {
+				await Promise.resolve()
+				return data.get(key) as T
+			},
+			set: async (key, value) => {
+				await Promise.resolve()
+				data.set(key, value)
+			},
+			del: async key => {
+				await Promise.resolve()
+				data.delete(key)
+			},
+			flushAll: () => data.clear()
+		}
+		const client = setup(3, { retryManager, cache: asyncCache })
+		try {
+			await Promise.all([client.requestRetry('MSG_CONC'), client.requestRetry('MSG_CONC')])
+			expect((await client.requested()).sort((a, b) => a - b)).toEqual([1, 2])
+		} finally {
+			await client.end()
+		}
+	})
+})
+
+it('uses the incremented retry count even if msgRetryCounterCache misses on re-read', async () => {
+	const evictingCache: CacheStore = {
+		get: () => undefined,
+		set: () => {},
+		del: () => {},
+		flushAll: () => {}
+	}
+	const client = setup(3, { retryManager: true, cache: evictingCache })
+	try {
+		await client.requestRetry('MSG_EVICTED')
+		await client.requestRetry('MSG_EVICTED')
+
+		expect(await client.requested()).toEqual([1, 2])
+		const receipts = await client.retryReceiptNodes()
+		expect((receipts[1]!.content as BinaryNode[]).some(node => node.tag === 'keys')).toBe(true)
+	} finally {
+		await client.end()
+	}
 })
