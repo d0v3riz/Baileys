@@ -124,7 +124,7 @@ export const makeNewsletterSocket = (config: SocketConfig) => {
 
 	return {
 		...sock,
-		newsletterCreate: async (name: string, description?: string): Promise<NewsletterMetadata | null> => {
+		newsletterCreate: async (name: string, description?: string): Promise<NewsletterMetadata> => {
 			const variables = {
 				input: {
 					name,
@@ -136,13 +136,12 @@ export const makeNewsletterSocket = (config: SocketConfig) => {
 				QueryIds.CREATE,
 				XWAPaths.xwa2_newsletter_create
 			)
-			let tryParse: NewsletterMetadata | null = null
-			try {
-				tryParse = parseNewsletterCreateResponse(rawResponse);
-			} catch {
-				tryParse = parseNewsletterMetadata(rawResponse);
+			const tryParse = parseNewsletterMetadata(rawResponse)
+			if (tryParse) {
+				return { owner: undefined, ...tryParse }
 			}
-			return tryParse;
+
+			return parseNewsletterCreateResponse(rawResponse)
 		},
 
 		newsletterUpdate,
