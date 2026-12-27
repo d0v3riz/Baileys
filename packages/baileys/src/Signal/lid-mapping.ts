@@ -1,4 +1,5 @@
 import type { LIDMapping, SignalKeyStoreWithTransaction } from '../Types'
+import { LiveMap } from '../Utils/live-map'
 import type { ILogger } from '../Utils/logger'
 import { TtlCache } from '../Utils/ttl-cache'
 import {
@@ -25,8 +26,8 @@ export class LIDMappingStore {
 	private pnToLIDFunc?: (jids: string[]) => Promise<LIDMapping[] | undefined>
 	private onMappingUpdate?: (mapping: LIDMapping) => void
 
-	private readonly inflightLIDLookups = new Map<string, Promise<LIDMapping[] | null>>()
-	private readonly inflightPNLookups = new Map<string, Promise<LIDMapping[] | null>>()
+	private readonly inflightLIDLookups = new LiveMap<string, Promise<LIDMapping[] | null>>()
+	private readonly inflightPNLookups = new LiveMap<string, Promise<LIDMapping[] | null>>()
 
 	constructor(
 		keys: SignalKeyStoreWithTransaction,
@@ -84,7 +85,9 @@ export class LIDMappingStore {
 			.map(([pnUser, { lidUser, pnServer, lidServer }]) => ({ pnUser, lidUser, pnServer, lidServer }))
 			.filter(
 				({ pnUser, lidUser }) =>
-					this.mappingCache.get(`pn:${pnUser}`) !== lidUser || this.mappingCache.get(`lid:${lidUser}`) !== pnUser
+					this.mappingCache.get(`pn:${pnUser}`) !== lidUser ||
+					this.mappingCache.get(`lid:${lidUser}`) !== pnUser ||
+					this.mappingCache.get(`failed:${pnUser}`) === lidUser
 			)
 		if (finalPairs.length === 0) return
 
@@ -118,7 +121,9 @@ export class LIDMappingStore {
 				)
 			)
 
-			if (stored[pnUser] === lidUser && staleLidUsers.size === 0 && stalePnUsers.size === 0) {
+			// a write that failed can have saved one direction only
+			const failed = this.mappingCache.get(`failed:${pnUser}`) === lidUser
+			if (!failed && stored[pnUser] === lidUser && staleLidUsers.size === 0 && stalePnUsers.size === 0) {
 				this.logger.debug({ pnUser, lidUser }, 'LID mapping already exists, skipping')
 				this.mappingCache.set(`pn:${pnUser}`, lidUser)
 				if (stored[`${lidUser}_reverse`] === pnUser) this.mappingCache.set(`lid:${lidUser}`, pnUser)
@@ -165,9 +170,14 @@ export class LIDMappingStore {
 			batchData[`${lidUser}_reverse`] = pnUser
 		}
 
-		await this.keys.transaction(async () => {
-			await this.keys.set({ 'lid-mapping': batchData })
-		}, 'lid-mapping')
+		try {
+			await this.keys.transaction(async () => {
+				await this.keys.set({ 'lid-mapping': batchData })
+			}, 'lid-mapping')
+		} catch (err) {
+			for (const [pnUser, lidUser] of Object.entries(pairMap)) this.mappingCache.set(`failed:${pnUser}`, lidUser)
+			throw err
+		}
 
 		// Update cache after successful DB write
 		for (const key of cacheEvictions) {
@@ -177,6 +187,7 @@ export class LIDMappingStore {
 		for (const [pnUser, lidUser] of Object.entries(pairMap)) {
 			this.mappingCache.set(`pn:${pnUser}`, lidUser)
 			this.mappingCache.set(`lid:${lidUser}`, pnUser)
+			this.mappingCache.del(`failed:${pnUser}`)
 		}
 
 		if (options?.emit !== false && this.onMappingUpdate) {
