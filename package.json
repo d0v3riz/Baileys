@@ -1,6 +1,6 @@
 {
   "name": "@d0v3riz/baileys",
-  "version": "7.3.0",
+  "version": "7.3.1",
   "private": false,
   "type": "module",
   "description": "Monorepo for the Baileys WhatsApp Web library and its WebAssembly bridge",
