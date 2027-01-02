@@ -90,7 +90,7 @@ export type BusinessEventMap = AssignmentEventMap & {
 /**
  * Every event of `sock.ev`, and what its listeners get.
  *
- * @see https://baileys.wiki/concepts/events
+ * @see https://baileys.wiki/concepts/event-reference
  */
 export type BaileysEventMap = BusinessEventMap & {
 	/** A sticker entered or left the favorites list. */
@@ -360,7 +360,7 @@ export type BaileysEventMap = BusinessEventMap & {
 		/** The group. */
 		id: string
 
-		/** Who made the change. */
+		/** Who made the change. Missing if WhatsApp names nobody. How members joined is in their `reason`. */
 		author: string
 
 		/** The phone number JID of `author`. */

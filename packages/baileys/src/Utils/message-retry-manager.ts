@@ -1,8 +1,9 @@
 import type { LRUCache } from 'lru-cache'
 import type { proto } from 'protococktail'
+import type { MessageSendOverrides } from '../Types/Message'
 import type { RecentMessageCacheOptions } from '../Types/Socket'
-import { isJidGroup } from '../WABinary'
-import { makeBoundedLRU } from './bounded-lru'
+import { isJidGroup, jidDecode } from '../WABinary'
+import { makeBoundedLRU, OnDemandLRU } from './bounded-lru'
 import type { ILogger } from './logger'
 
 /**
@@ -32,6 +33,8 @@ export interface RecentMessage {
 	timestamp: number
 	/** The original send was flagged as a group status; unwrapped addons need it to resend the flag. */
 	groupStatus?: boolean
+	/** The per-send hook and stanza overrides to use when another device requests the message. */
+	sendOverrides?: MessageSendOverrides
 }
 
 /** When each device's session was last made anew, in milliseconds, by JID. */
@@ -39,12 +42,12 @@ export interface SessionRecreateHistory {
 	[jid: string]: number // timestamp
 }
 
-/** How often each message was tried again, by message ID. */
+/** How often each message was tried again, by `id:sender` for the ones you received. */
 export interface RetryCounter {
 	[messageId: string]: number
 }
 
-/** The timers of requests to your phone, by message ID. */
+/** The timers of requests to your phone, by `id:sender` of the message. */
 export type PendingPhoneRequest = Record<string, ReturnType<typeof setTimeout>>
 
 /** How many retries there were. */
@@ -168,20 +171,20 @@ export class MessageRetryManager {
 	private cleared = false
 	private recentMessagesMap: LRUCache<string, RecentMessage>
 	private messageKeyIndex = new Map<string, string>()
-	private sessionRecreateHistory = makeBoundedLRU<string, number>(10_000, {
+	private sessionRecreateHistory = new OnDemandLRU<string, number>(10_000, {
 		// Bound the cache. Without a limit, a server that targets us with a
 		// stream of unique-jid identity changes could grow this map without
 		// bound. A full cache takes a few MB, an empty one next to nothing.
 		ttl: RECREATE_SESSION_TIMEOUT * 2,
 		ttlAutopurge: true
 	})
-	private retryCounters = makeBoundedLRU<string, number>(10_000, {
+	private retryCounters = new OnDemandLRU<string, number>(10_000, {
 		// Bound the cache (see sessionRecreateHistory above).
 		ttl: 15 * 60 * 1000,
 		ttlAutopurge: true,
 		updateAgeOnGet: true
 	}) // 15 minutes TTL
-	private baseKeys = makeBoundedLRU<string, Uint8Array>(1024, {
+	private baseKeys = new OnDemandLRU<string, Uint8Array>(1024, {
 		ttl: 15 * 60 * 1000,
 		ttlAutopurge: true
 	})
@@ -189,7 +192,7 @@ export class MessageRetryManager {
 	 * Chat and message IDs of messages sent as group status addons. Kept separately so retries can still
 	 * carry `is_group_status` after the cached payload is evicted.
 	 */
-	private groupStatusIds = makeBoundedLRU<string, true>(1024, {
+	private groupStatusIds = new OnDemandLRU<string, true>(1024, {
 		ttl: 15 * 60 * 1000,
 		ttlAutopurge: true
 	})
@@ -236,12 +239,18 @@ export class MessageRetryManager {
 	/**
 	 * Add a recent message to the cache for retry handling
 	 */
-	addRecentMessage(to: string, id: string, message: proto.IMessage, options?: { groupStatus?: boolean }): void {
+	addRecentMessage(
+		to: string,
+		id: string,
+		message: proto.IMessage,
+		options?: Pick<RecentMessage, 'groupStatus' | 'sendOverrides'>
+	): void {
 		const keyStr = this.keyToString({ to, id })
 		const entry: RecentMessage = {
 			message,
 			timestamp: Date.now(),
-			...(options?.groupStatus ? { groupStatus: true } : {})
+			...(options?.groupStatus ? { groupStatus: true } : {}),
+			...(options?.sendOverrides && { sendOverrides: options.sendOverrides })
 		}
 
 		if (this.groupCache && isJidGroup(to)) {
@@ -255,7 +264,7 @@ export class MessageRetryManager {
 				this.groupCache.status.set(keyStr, true)
 			}
 
-			this.logger.debug(`Added message to retry cache: ${to}/${id}`)
+			this.logger.debug({ msgId: id, group: true }, 'added message to retry cache')
 			return
 		}
 
@@ -265,7 +274,7 @@ export class MessageRetryManager {
 			this.groupStatusIds.set(keyStr, true)
 		}
 
-		this.logger.debug(`Added message to retry cache: ${to}/${id}`)
+		this.logger.debug({ msgId: id }, 'added message to retry cache')
 	}
 
 	/**
@@ -330,8 +339,9 @@ export class MessageRetryManager {
 		if (errorCode !== undefined && MAC_ERROR_CODES.has(errorCode)) {
 			this.sessionRecreateHistory.set(jid, Date.now())
 			this.statistics.sessionRecreations++
+			const decoded = jidDecode(jid)
 			this.logger.warn(
-				{ jid, errorCode: RetryReason[errorCode] },
+				{ server: decoded?.server, device: decoded?.device ?? 0, errorCode: RetryReason[errorCode] },
 				'MAC error detected, forcing immediate session recreation'
 			)
 			return {
@@ -437,16 +447,16 @@ export class MessageRetryManager {
 	}
 
 	/**
-	 * Mark retry as successful
+	 * Mark retry as successful. `keep` leaves the message in the cache for the other devices of a direct chat.
 	 */
-	markRetrySuccess(messageId: string, destination?: string): void {
+	markRetrySuccess(messageId: string, destination?: string, keep = false): void {
 		this.statistics.successfulRetries++
 		// Clean up retry counter for successful message
 		this.retryCounters.delete(messageId)
 		this.cancelPendingPhoneRequest(messageId)
 		// Other devices in a group can request the same message independently.
 		if (destination === undefined) this.removeRecentMessage(messageId)
-		else if (!isJidGroup(destination)) this.deleteRecentMessage(destination, messageId)
+		else if (!keep && !isJidGroup(destination)) this.deleteRecentMessage(destination, messageId)
 	}
 
 	/**
@@ -472,7 +482,7 @@ export class MessageRetryManager {
 			callback()
 		}, delay)
 
-		this.logger.debug(`Scheduled phone request for message ${messageId} with ${delay}ms delay`)
+		this.logger.debug({ msgId: messageId, delayMs: delay }, 'scheduled phone request for message')
 	}
 
 	/**
@@ -483,7 +493,7 @@ export class MessageRetryManager {
 		if (timeout) {
 			clearTimeout(timeout)
 			delete this.pendingPhoneRequests[messageId]
-			this.logger.debug(`Cancelled pending phone request for message ${messageId}`)
+			this.logger.debug({ msgId: messageId }, 'cancelled pending phone request for message')
 		}
 	}
 

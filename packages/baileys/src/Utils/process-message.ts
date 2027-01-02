@@ -38,14 +38,18 @@ import {
 } from '../WABinary'
 import { newestAppStateSyncKeyId, storeAppStateSyncKey } from './app-state'
 import { getChatThemeChange } from './chat-theme'
+import { describeError } from './describe-error'
+import { getFirstSync } from './first-sync-settings'
 import { toNumber } from './generics'
-import { downloadAndProcessHistorySyncNotification } from './history'
+import { readHistoryWithSalt } from './history'
 import type { ILogger } from './logger'
 import { publishHistoryMemberLabels, publishMemberLabel, rememberMemberLabel } from './member-label'
 import { decryptMessageAddon, getMessageAddonKind, makeAddonParentLookup, SECRET_ENC_TYPE } from './message-addon'
 import { claimInboundMessage } from './message-claim'
 import { messageSecretCrypto } from './message-secret-crypto'
 import type { MessageSecretStore } from './message-secret-store'
+import type { HistoryChunk } from './pending-history'
+import { takePlaceholder } from './placeholder-requests'
 import { buildMergedTcTokenIndexWrite, resolveTcTokenJid } from './tc-token-utils'
 
 type ProcessMessageContext = {
@@ -89,6 +93,15 @@ type ProcessMessageContext = {
 	 * parent up here before `getMessage`.
 	 */
 	messageSecretStore?: MessageSecretStore
+	/** Set for a history chunk whose notification is kept until it is finished. Otherwise it counts as processed at once. */
+	historyChunk?: HistoryChunk
+}
+
+/** The key of the message that an edit or a delete changes. That one may come from another device. */
+const getChangedMessageKey = (key: WAMessageKey, id: string | null | undefined): WAMessageKey => {
+	const changed = { ...key, id }
+	delete changed.device
+	return changed
 }
 
 /**
@@ -107,7 +120,7 @@ const getRevokedMessageKey = (
 		return { remoteJid: revokeKey.remoteJid, id: targetKey.id, fromMe: isMe, participant: sender }
 	}
 
-	return { ...revokeKey, id: targetKey.id }
+	return getChangedMessageKey(revokeKey, targetKey.id)
 }
 
 const REAL_MSG_STUB_TYPES = new Set([
@@ -123,18 +136,16 @@ async function storeTcTokensFromHistorySync(
 	chats: Chat[],
 	signalRepository: SignalRepositoryWithLIDStore,
 	keyStore: SignalKeyStoreWithTransaction,
-	logger?: ILogger
+	logger?: ILogger,
+	chunk?: HistoryChunk
 ) {
-	const getLIDForPN = signalRepository.lidMapping.getLIDForPN.bind(signalRepository.lidMapping)
-
+	const { lidMapping } = signalRepository
 	const candidates: { storageJid: string; token: Buffer; ts: number; senderTs?: number }[] = []
 	for (const chat of chats) {
 		const ts = chat.tcTokenTimestamp ? toNumber(chat.tcTokenTimestamp) : 0
 		if (chat.tcToken?.length && ts > 0) {
-			const jid = jidNormalizedUser(chat.id!)
-			const storageJid = await resolveTcTokenJid(jid, getLIDForPN)
 			candidates.push({
-				storageJid,
+				storageJid: jidNormalizedUser(chat.id!),
 				token: Buffer.from(chat.tcToken),
 				ts,
 				senderTs: chat.tcTokenSenderTimestamp ? toNumber(chat.tcTokenSenderTimestamp) : undefined
@@ -146,12 +157,21 @@ async function storeTcTokensFromHistorySync(
 		return
 	}
 
-	const jids = candidates.map(c => c.storageJid)
+	// one lookup for all chats; if it fails, the app must still get this part of the history
+	await lidMapping
+		.getLIDsForPNs(candidates.map(c => c.storageJid))
+		.catch(err => logger?.warn({ err: describeError(err) }, 'failed to look up the LIDs of chats from history sync'))
+	const getLIDForPN = (pn: string) => lidMapping.getLIDForPN(pn, { useUSync: false })
+	for (const c of candidates) {
+		c.storageJid = await resolveTcTokenJid(c.storageJid, getLIDForPN)
+	}
+
+	const jids = [...new Set(candidates.map(c => c.storageJid))]
 	const existing = await keyStore.get('tctoken', jids)
 	const entries: Record<string, { token: Buffer; timestamp?: string; senderTimestamp?: number }> = {}
 
 	for (const c of candidates) {
-		const existingEntry = existing[c.storageJid]
+		const existingEntry = entries[c.storageJid] ?? existing[c.storageJid]
 		const existingTs = existingEntry?.timestamp ? Number(existingEntry.timestamp) : 0
 		if (existingTs > 0 && existingTs >= c.ts) {
 			continue
@@ -170,10 +190,11 @@ async function storeTcTokensFromHistorySync(
 		try {
 			// Include updated __index so cross-session pruning picks these JIDs up.
 			const indexWrite = await buildMergedTcTokenIndexWrite(keyStore, Object.keys(entries))
+			chunk?.assertActive()
 			// a copy of an object with a thousand keys takes megabytes
 			await keyStore.set({ tctoken: Object.assign(entries, indexWrite) })
 		} catch (err) {
-			logger?.warn({ err }, 'failed to store tctokens from history sync')
+			logger?.warn({ err: describeError(err) }, 'failed to store tctokens from history sync')
 		}
 	}
 }
@@ -411,7 +432,7 @@ const getAddonParentMessage = async (
 						? await lidMapping.getLIDForPN(plain)
 						: undefined) ?? undefined
 		} catch (err) {
-			logger?.debug({ err, jid: plain }, 'poll add-option: LID/PN lookup failed')
+			logger?.debug({ err: describeError(err), jid: plain }, 'poll add-option: LID/PN lookup failed')
 		}
 	}
 
@@ -482,14 +503,20 @@ async function processMessageAddon(
 		// deliver it once the parent is available, instead of losing it
 		if (quiet && result.kind === 'pollAddOption') {
 			logger?.debug(
-				{ key: message.key, reason: result.reason },
+				{ msgId: message.key.id, reason: result.reason },
 				'poll add-option parent not available yet, will retry on redelivery'
 			)
 			return false
 		}
 
 		logger?.[quiet ? 'debug' : 'warn'](
-			{ key: message.key, kind: result.kind, reason: result.reason, targetKey: result.targetKey, err: result.error },
+			{
+				msgId: message.key.id,
+				targetMsgId: result.targetKey?.id,
+				kind: result.kind,
+				reason: result.reason,
+				err: result.error
+			},
 			'could not decrypt message addon'
 		)
 		return
@@ -535,13 +562,13 @@ async function processMessageAddon(
 		case 'pollEdit': {
 			const edit = result.message.protocolMessage
 			if (!edit?.editedMessage) {
-				logger?.warn({ key: message.key, kind: result.kind }, 'decrypted edit carries no edited message')
+				logger?.warn({ msgId: message.key.id, kind: result.kind }, 'decrypted edit carries no edited message')
 				break
 			}
 
 			ev.emit('messages.update', [
 				{
-					key: { ...message.key, id: result.targetKey.id },
+					key: getChangedMessageKey(message.key, result.targetKey.id),
 					update: {
 						message: { editedMessage: { message: edit.editedMessage } },
 						messageTimestamp: edit.timestampMs
@@ -565,7 +592,7 @@ async function processMessageAddon(
 		case 'pollAddOption': {
 			const pollAddOption = result.message.pollAddOptionMessage
 			if (!pollAddOption?.addOption?.optionName) {
-				logger?.warn({ key: message.key }, 'decrypted poll add-option carries no option')
+				logger?.warn({ msgId: message.key.id }, 'decrypted poll add-option carries no option')
 				break
 			}
 
@@ -578,7 +605,7 @@ async function processMessageAddon(
 				const creation = getPollCreationMessage(parent)
 				if (!creation) {
 					logger?.warn(
-						{ key: message.key, targetKey: result.targetKey },
+						{ msgId: message.key.id, targetMsgId: result.targetKey.id },
 						'dropping poll add-option: parent is not a poll'
 					)
 					break
@@ -594,7 +621,7 @@ async function processMessageAddon(
 					))
 				if (creation.allowAddOption !== true && !creatorAdded) {
 					logger?.warn(
-						{ key: message.key, targetKey: result.targetKey },
+						{ msgId: message.key.id, targetMsgId: result.targetKey.id },
 						'dropping poll add-option: parent poll does not allow additions'
 					)
 					break
@@ -648,16 +675,21 @@ const emitMemberTag = ({ key, message, messageTimestamp }: WAMessage, ev: CoreEv
 		return
 	}
 
-	publishMemberLabel(ev, {
-		labelTimestamp: Number(protocolMsg.memberLabel.labelTimestamp) || undefined,
-		groupId: jidNormalizedUser(key.remoteJid!),
-		label: protocolMsg.memberLabel.label ?? '',
-		showAdminBadge: !!protocolMsg.memberLabel.showAdminBadge,
-		participant: key.participant!,
-		participantAlt: key.participantAlt!,
-		// a message recovered from the phone can lack one, and 0 or NaN would break ordering by time
-		messageTimestamp: Number(messageTimestamp) || undefined
-	})
+	publishMemberLabel(
+		ev,
+		{
+			labelTimestamp: Number(protocolMsg.memberLabel.labelTimestamp) || undefined,
+			groupId: jidNormalizedUser(key.remoteJid!),
+			label: protocolMsg.memberLabel.label ?? '',
+			showAdminBadge: !!protocolMsg.memberLabel.showAdminBadge,
+			participant: key.participant!,
+			participantAlt: key.participantAlt!,
+			// a message recovered from the phone can lack one, and 0 or NaN would break ordering by time
+			messageTimestamp: Number(messageTimestamp) || undefined
+		},
+		false,
+		key.id ?? undefined
+	)
 }
 
 /** Publish a theme change, whether the message came directly or from the primary phone */
@@ -689,14 +721,15 @@ const readHistoryChunk = async (
 	options: RequestInit,
 	ev: CoreEventSink,
 	logger?: ILogger,
-	host?: string
+	host?: string,
+	chunk?: HistoryChunk
 ) => {
 	const { syncType, chunkOrder, peerDataRequestSessionId } = msg
 	const bootstrap =
 		syncType === proto.Message.HistorySyncType.INITIAL_BOOTSTRAP && !msg.initialHistBootstrapInlinePayload
 	for (let attempts = 1; ; attempts++) {
 		try {
-			return await downloadAndProcessHistorySyncNotification(msg, options, logger, host)
+			return await readHistoryWithSalt(msg, options, logger, host)
 		} catch (err) {
 			let retriable = !options.signal?.aborted && isHistoryNetworkError(err)
 			if (bootstrap && retriable && attempts < 3) {
@@ -709,6 +742,7 @@ const readHistoryChunk = async (
 				}
 			}
 
+			chunk?.assertActive()
 			;(ev as BaileysEventEmitter).emit('messaging-history.error', {
 				syncType,
 				chunkOrder,
@@ -738,6 +772,7 @@ const processMessage = async (
 		getMediaHost,
 		upsertType,
 		messageSecretStore,
+		historyChunk,
 		isBlockedNonAdminMessage
 	}: ProcessMessageContext
 ) => {
@@ -863,7 +898,12 @@ const processMessage = async (
 				!message.key.fromMe
 			) {
 				logger?.warn(
-					{ msgId: message.key.id, type: protocolMsg.type, from: message.key.participant || message.key.remoteJid },
+					{
+						msgId: message.key.id,
+						type: protocolMsg.type,
+						device: message.key.device,
+						server: jidDecode(message.key.participant || message.key.remoteJid || undefined)?.server
+					},
 					'dropping spoofed self-only protocolMessage from non-self origin'
 				)
 				return
@@ -892,7 +932,17 @@ const processMessage = async (
 					)
 
 					if (process) {
-						const data = await readHistoryChunk(histNotification, options, ev, logger, getMediaHost?.())
+						const { data, nctSalt } = await readHistoryChunk(
+							histNotification,
+							options,
+							ev,
+							logger,
+							getMediaHost?.(),
+							historyChunk
+						)
+						historyChunk?.assertActive()
+
+						if (nctSalt?.length) ev.emit('creds.update', { nctSalt: Buffer.from(nctSalt) })
 
 						if (data.lidPnMappings?.length) {
 							logger?.debug({ count: data.lidPnMappings.length }, 'processing LID-PN mappings from history sync')
@@ -900,10 +950,14 @@ const processMessage = async (
 							// messaging-history.set instead of emitting one lid-mapping.update per pair.
 							await signalRepository.lidMapping
 								.storeLIDPNMappings(data.lidPnMappings, { emit: false })
-								.catch(err => logger?.warn({ err }, 'failed to store LID-PN mappings from history sync'))
+								.catch(err =>
+									logger?.warn({ err: describeError(err) }, 'failed to store LID-PN mappings from history sync')
+								)
 						}
 
-						await storeTcTokensFromHistorySync(data.chats, signalRepository, keyStore, logger)
+						historyChunk?.assertActive()
+						await storeTcTokensFromHistorySync(data.chats, signalRepository, keyStore, logger, historyChunk)
+						historyChunk?.assertActive()
 						messageSecretStore?.rememberMessages(data.messages)
 						if (data.statuses) messageSecretStore?.rememberMessages(data.statuses)
 
@@ -911,8 +965,8 @@ const processMessage = async (
 						// at the same time can't take or repeat the flag
 						const isLatest = isOnDemand
 							? undefined
-							: isConversationHistorySync && !creds.processedHistoryMessages?.length
-						if (isConversationHistorySync) {
+							: isConversationHistorySync && !creds.processedHistoryMessages?.length && !historyChunk?.hasReported()
+						if (isConversationHistorySync && !historyChunk) {
 							ev.emit('creds.update', {
 								processedHistoryMessages: [
 									...(creds.processedHistoryMessages || []),
@@ -928,6 +982,8 @@ const processMessage = async (
 							chunkOrder: histNotification.chunkOrder,
 							peerDataRequestSessionId: histNotification.peerDataRequestSessionId
 						})
+						historyChunk?.onReported(isConversationHistorySync)
+						getFirstSync(ev)?.addChats(data.chats)
 					}
 
 					break
@@ -963,7 +1019,7 @@ const processMessage = async (
 							ev.emit('creds.update', { myAppStateKeyId: newestAppStateSyncKeyId(creds.myAppStateKeyId, newKeys) })
 						}
 					} else {
-						logger?.info({ protocolMsg }, 'recv app state sync with 0 keys')
+						logger?.info('recv app state sync with 0 keys')
 					}
 
 					break
@@ -977,10 +1033,7 @@ const processMessage = async (
 
 					ev.emit('messages.update', [
 						{
-							key: {
-								...message.key,
-								id: protocolMsg.key!.id
-							},
+							key: getChangedMessageKey(message.key, protocolMsg.key!.id),
 							update: { message: null, messageStubType: WAMessageStubType.REVOKE, key: message.key }
 						}
 					])
@@ -1021,15 +1074,15 @@ const processMessage = async (
 								const msgId = webMessageInfo.key?.id
 								// Retrieve cached original message data (preserves LID details,
 								// timestamps, etc. that the phone may omit in its PDO response)
-								const cachedData = msgId
-									? await placeholderResendCache?.get<Partial<WAMessage> | true>(msgId)
-									: undefined
-								//eslint-disable-next-line max-depth
-								if (msgId) {
-									await placeholderResendCache?.del(msgId)
-								}
-
 								const phoneParticipant = webMessageInfo.key?.participant || webMessageInfo.participant
+								const cachedData =
+									msgId && placeholderResendCache
+										? await takePlaceholder<Partial<WAMessage>>(
+												placeholderResendCache,
+												{ ...webMessageInfo.key, participant: phoneParticipant },
+												response.stanzaId
+											)
+										: undefined
 								let finalMsg: WAMessage
 								//eslint-disable-next-line max-depth
 								if (cachedData && typeof cachedData === 'object') {
@@ -1089,7 +1142,7 @@ const processMessage = async (
 					ev.emit('messages.update', [
 						{
 							// flip the sender / fromMe properties because they're in the perspective of the sender
-							key: { ...message.key, id: protocolMsg.key?.id },
+							key: getChangedMessageKey(message.key, protocolMsg.key?.id),
 							update: {
 								message: {
 									editedMessage: {
@@ -1289,6 +1342,7 @@ const processMessage = async (
 
 		if (Object.keys(chat).length > 1) {
 			ev.emit('chats.update', [chat])
+			getFirstSync(ev)?.addLive(chat)
 		}
 	})().catch(async err => {
 		// Rollback the in-flight idempotency marker so a redelivery /
@@ -1305,6 +1359,7 @@ const processMessage = async (
 			}
 		}
 
+		historyChunk?.onFailed()
 		throw err
 	})
 }

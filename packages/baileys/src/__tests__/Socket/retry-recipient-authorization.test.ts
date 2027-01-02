@@ -47,6 +47,8 @@ const ALICE_LID = '222222222222222@lid'
 const ALICE_LID_COMPANION = '222222222222222:5@lid'
 const ALICE_PN = '5522222222222@s.whatsapp.net'
 const ALICE_PN_COMPANION = '5522222222222:5@s.whatsapp.net'
+const ALICE_LID_HOSTED = '222222222222222:99@hosted.lid'
+const ALICE_PN_HOSTED = '5522222222222:99@hosted'
 const BOB_LID = '333333333333333@lid'
 const EVE_LID = '999999999999999@lid'
 const SAME_DIGITS_AS_ALICE_PN_LID = '5522222222222@lid'
@@ -264,6 +266,47 @@ const setup = async ({
 }
 
 describe('retry recipient authorization', () => {
+	// hosted devices are left out when the sender key goes to a group or a status audience (WAWebBroadcastKeyDistribution)
+	describe.each([ALICE_LID_HOSTED, ALICE_PN_HOSTED])("a contact's hosted device %s", hosted => {
+		it.each([
+			['a group message', GROUP],
+			['a status', 'status@broadcast']
+		])('gets no copy of %s, and the other devices still do', async (_, chat) => {
+			const client = await setup({ cachedGroupMetadata: async () => groupRoster })
+			try {
+				const id = await client.sock.relayMessage(
+					chat,
+					{ conversation: 'hello' },
+					{ messageId: 'HOSTED_1', statusJidList: [ALICE_LID] }
+				)
+				await client.clearSent()
+
+				await client.receive(retryReceipt(chat, hosted, id, true))
+				expect(await client.resent()).toHaveLength(0)
+				expect(client.injectE2ESession).not.toHaveBeenCalled()
+
+				await client.receive(retryReceipt(chat, ALICE_LID_COMPANION, id))
+				expect((await client.resent()).map(m => m.attrs.participant)).toEqual([ALICE_LID_COMPANION])
+			} finally {
+				await client.end()
+			}
+		})
+
+		it('gets no copy of a group message that comes from getMessage', async () => {
+			const client = await setup({
+				storedMessages: new Map([['HOSTED_2', { conversation: 'hello' }]]),
+				cachedGroupMetadata: async () => groupRoster
+			})
+			try {
+				await client.receive(retryReceipt(GROUP, hosted, 'HOSTED_2', true))
+				expect(await client.resent()).toHaveLength(0)
+				expect(client.injectE2ESession).not.toHaveBeenCalled()
+			} finally {
+				await client.end()
+			}
+		})
+	})
+
 	describe('group messages and group reactions', () => {
 		it('refuses a group retry from a non-member without injecting keys or clearing sender-key-memory, and allows members and own devices', async () => {
 			const client = await setup({
@@ -297,6 +340,39 @@ describe('retry recipient authorization', () => {
 
 				const resent = await client.resent()
 				expect(resent.map(m => m.attrs.participant)).toEqual([ALICE_LID_COMPANION, ALICE_PN_COMPANION, ME_LID_OTHER])
+			} finally {
+				await client.end()
+			}
+		})
+
+		it('does not reuse lastRecipients when a group swaps one member for another of the same set size', async () => {
+			let currentRoster: GroupMetadata = {
+				id: GROUP,
+				owner: undefined,
+				subject: 'Swap Group',
+				participants: [{ id: ALICE_LID }, { id: '123456789012345@lid' }]
+			}
+			const client = await setup({
+				cachedGroupMetadata: async jid => (jid === GROUP ? currentRoster : undefined)
+			})
+			try {
+				await client.sock.userDevicesCache.set(EVE_LID, [{ user: '999999999999999', server: 'lid', device: 0 }])
+				await client.sock.relayMessage(GROUP, { conversation: 'first' }, { messageId: 'GRP_SWAP_1' })
+				currentRoster = {
+					id: GROUP,
+					owner: undefined,
+					subject: 'Swap Group',
+					participants: [{ id: EVE_LID }, { id: '123456789012345@lid' }]
+				}
+				const msgId2 = await client.sock.relayMessage(GROUP, { conversation: 'second' }, { messageId: 'GRP_SWAP_2' })
+				await client.clearSent()
+
+				await client.receive(retryReceipt(GROUP, ALICE_LID, msgId2))
+				expect(await client.resent()).toHaveLength(0)
+
+				await client.receive(retryReceipt(GROUP, EVE_LID, msgId2))
+				const resent = await client.resent()
+				expect(resent.map(m => m.attrs.participant)).toEqual([EVE_LID])
 			} finally {
 				await client.end()
 			}

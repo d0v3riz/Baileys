@@ -1,12 +1,19 @@
-import { describe, expect, it, jest } from '@jest/globals'
+import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals'
 import { EventEmitter } from 'node:events'
+import * as timers from 'node:timers/promises'
 import { deflateSync } from 'node:zlib'
 import P from 'pino'
 import { proto } from 'protococktail'
-import type { AuthenticationCreds, BaileysEventEmitter, BaileysEventMap, WAMessage } from '../../Types'
-import { initAuthCreds } from '../../Utils/auth-utils'
-import { makeEventBuffer } from '../../Utils/event-buffer'
-import processMessage from '../../Utils/process-message'
+import type { AuthenticationCreds, BaileysEventEmitter, BaileysEventMap, LIDMapping, WAMessage } from '../../Types'
+
+// Jest's fake timers don't replace these
+const { setTimeout: realWait } = timers
+const wait = jest.fn<(ms?: number, value?: unknown, options?: { signal?: AbortSignal }) => Promise<unknown>>()
+jest.unstable_mockModule('node:timers/promises', () => ({ ...timers, setTimeout: wait }))
+const { LIDMappingStore } = await import('../../Signal/lid-mapping')
+const { initAuthCreds } = await import('../../Utils/auth-utils')
+const { makeEventBuffer } = await import('../../Utils/event-buffer')
+const { default: processMessage } = await import('../../Utils/process-message')
 
 const logger = P({ level: 'silent' })
 
@@ -48,6 +55,14 @@ const makeHistoryNotificationMsg = (
 }
 
 describe('processMessage history sync isLatest (#2005)', () => {
+	beforeEach(() => {
+		wait.mockReset().mockImplementation(realWait)
+	})
+	// also after a test that ran out of time, which would restore `fetch` too late by itself
+	afterEach(() => {
+		jest.restoreAllMocks()
+	})
+
 	const makeCtx = () => {
 		const ev = new EventEmitter() as unknown as BaileysEventEmitter
 		const creds: AuthenticationCreds = {
@@ -71,7 +86,8 @@ describe('processMessage history sync isLatest (#2005)', () => {
 			signalRepository: {
 				lidMapping: {
 					storeLIDPNMappings: async () => {},
-					getLIDForPN: async () => null
+					getLIDForPN: async () => null,
+					getLIDsForPNs: async () => null
 				}
 			} as any,
 			logger,
@@ -81,6 +97,18 @@ describe('processMessage history sync isLatest (#2005)', () => {
 
 		return { ctx, creds, historyEvents }
 	}
+
+	it('keeps the salt out of history events and retains it across chunks without one', async () => {
+		const { ctx, creds, historyEvents } = makeCtx()
+		const syncType = proto.HistorySync.HistorySyncType.INITIAL_BOOTSTRAP
+		const nctSalt = Buffer.from('history salt')
+		const payload = deflateSync(proto.HistorySync.encode({ syncType, nctSalt }).finish())
+		await processMessage(makeHistoryNotificationMsg('salt', syncType, payload), ctx)
+		await processMessage(makeHistoryNotificationMsg('next', syncType), ctx)
+		expect(creds.nctSalt).toEqual(nctSalt)
+		expect(historyEvents).toHaveLength(2)
+		for (const event of historyEvents) expect(event).not.toHaveProperty('nctSalt')
+	})
 
 	it('orders snapshots, edits, clears and removals by the label edit time across addresses', async () => {
 		const { ctx } = makeCtx()
@@ -303,17 +331,13 @@ describe('processMessage history sync isLatest (#2005)', () => {
 			setImmediate(() => controller.abort())
 			throw error
 		})
-		try {
-			await expect(processMessage(remoteHistory(), { ...ctx, options: { signal: controller.signal } })).rejects.toBe(
-				error
-			)
-			expect(fetchMock).toHaveBeenCalledTimes(1)
-			expect(errors).toEqual([
-				{ syncType: proto.Message.HistorySyncType.INITIAL_BOOTSTRAP, chunkOrder: 2, retriable: false, attempts: 1 }
-			])
-		} finally {
-			fetchMock.mockRestore()
-		}
+		await expect(processMessage(remoteHistory(), { ...ctx, options: { signal: controller.signal } })).rejects.toBe(
+			error
+		)
+		expect(fetchMock).toHaveBeenCalledTimes(1)
+		expect(errors).toEqual([
+			{ syncType: proto.Message.HistorySyncType.INITIAL_BOOTSTRAP, chunkOrder: 2, retriable: false, attempts: 1 }
+		])
 	})
 
 	it.each(['ETIMEDOUT', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_BODY_TIMEOUT'])(
@@ -324,12 +348,8 @@ describe('processMessage history sync isLatest (#2005)', () => {
 				cause: Object.assign(new Error('timeout'), { code })
 			})
 			const fetchMock = jest.spyOn(globalThis, 'fetch').mockRejectedValue(error)
-			try {
-				await expect(processMessage(remoteHistory(), ctx)).rejects.toBe(error)
-				expect(fetchMock).toHaveBeenCalledTimes(1)
-			} finally {
-				fetchMock.mockRestore()
-			}
+			await expect(processMessage(remoteHistory(), ctx)).rejects.toBe(error)
+			expect(fetchMock).toHaveBeenCalledTimes(1)
 		}
 	)
 
@@ -348,17 +368,15 @@ describe('processMessage history sync isLatest (#2005)', () => {
 				cause: Object.assign(new Error('connection reset'), { code: 'ECONNRESET' })
 			})
 			const fetchMock = jest.spyOn(globalThis, 'fetch').mockRejectedValue(error)
-			try {
-				await expect(processMessage(msg, ctx)).rejects.toThrow('fetch failed')
-				expect(fetchMock).toHaveBeenCalledTimes(attempts)
-				expect(errors).toEqual([
-					{ syncType, chunkOrder: 2, peerDataRequestSessionId: 'request-1', retriable: true, attempts }
-				])
-				expect(historyEvents).toEqual([])
-				expect(creds.processedHistoryMessages).toEqual([])
-			} finally {
-				fetchMock.mockRestore()
-			}
+			wait.mockResolvedValue(undefined)
+			await expect(processMessage(msg, ctx)).rejects.toThrow('fetch failed')
+			expect(wait.mock.calls.map(([ms]) => ms)).toEqual([500, 1000].slice(0, attempts - 1))
+			expect(fetchMock).toHaveBeenCalledTimes(attempts)
+			expect(errors).toEqual([
+				{ syncType, chunkOrder: 2, peerDataRequestSessionId: 'request-1', retriable: true, attempts }
+			])
+			expect(historyEvents).toEqual([])
+			expect(creds.processedHistoryMessages).toEqual([])
 		}
 	)
 	it('gives the flag to one chunk when two are processed at the same time', async () => {
@@ -432,11 +450,147 @@ describe('processMessage history sync isLatest (#2005)', () => {
 		expect(JSON.parse(Buffer.from(index.token).toString()).sort()).toEqual([jid(1), jid(2), jid(7)])
 	})
 
+	describe('looks up the LIDs of chats with a token', () => {
+		const known = { pn: '15555550100@s.whatsapp.net', lid: '900000000000100@lid' }
+		const found = { pn: '15555550101@s.whatsapp.net', lid: '900000000000101@lid' }
+		const other = '15555550102@s.whatsapp.net'
+
+		/** a part of the history with three chats by number, and what the server answers to a lookup */
+		const receive = async (lookup: () => Promise<LIDMapping[] | undefined>) => {
+			const { ctx, historyEvents } = makeCtx()
+			const data: Record<string, Record<string, unknown>> = {
+				'lid-mapping': { '15555550100': '900000000000100', '900000000000100_reverse': '15555550100' }
+			}
+			ctx.keyStore.get = async (type: string, ids: string[]) =>
+				Object.fromEntries(ids.filter(id => data[type]?.[id]).map(id => [id, data[type]![id]]))
+			ctx.keyStore.set = async (update: Record<string, Record<string, unknown>>) => {
+				for (const [type, rows] of Object.entries(update)) data[type] = { ...data[type], ...rows }
+			}
+
+			const lookups: string[][] = []
+			ctx.signalRepository.lidMapping = new LIDMappingStore(ctx.keyStore, logger, pns => {
+				lookups.push(pns)
+				return lookup()
+			})
+			const syncType = proto.HistorySync.HistorySyncType.RECENT
+			const conversations = [known.pn, found.pn, other].map(id => ({
+				id,
+				tcToken: Buffer.from(id),
+				tcTokenTimestamp: 1_700_000_000
+			}))
+			const payload = deflateSync(proto.HistorySync.encode({ syncType, conversations }).finish())
+			await processMessage(makeHistoryNotificationMsg('h1', syncType, payload), ctx)
+			const tokens = Object.keys(data.tctoken!).filter(id => id !== '__index')
+			return { lookups, tokens, chats: historyEvents.map(e => e.chats.map(({ id }) => id)) }
+		}
+
+		it('with one request', async () => {
+			const { lookups, tokens, chats } = await receive(async () => [found])
+			expect(lookups).toEqual([[found.pn, other]])
+			expect(tokens).toEqual([known.lid, found.lid, other])
+			expect(chats).toEqual([[known.pn, found.pn, other]])
+		})
+
+		it('and gives the app the history when that fails', async () => {
+			const { lookups, tokens, chats } = await receive(async () => {
+				throw new Error('Timed Out')
+			})
+			expect(lookups).toEqual([[found.pn, other]])
+			expect(tokens).toEqual([known.lid, found.pn, other])
+			expect(chats).toEqual([[known.pn, found.pn, other]])
+		})
+	})
+
 	it('emits isLatest undefined for ON_DEMAND without touching processedHistoryMessages', async () => {
 		const { ctx, creds, historyEvents } = makeCtx()
 
 		await processMessage(makeHistoryNotificationMsg('h-od', proto.HistorySync.HistorySyncType.ON_DEMAND), ctx)
 		expect(historyEvents[0]!.isLatest).toBeUndefined()
 		expect(creds.processedHistoryMessages).toHaveLength(0)
+	})
+
+	it('keeps the newest tcToken when PN and LID chats in one chunk resolve to the same storage JID', async () => {
+		const { ctx } = makeCtx()
+		const lid = '123456789@lid'
+		const pn = '5511888888888@s.whatsapp.net'
+
+		ctx.signalRepository.lidMapping.getLIDForPN = async (jid: string) => (jid === pn ? lid : null)
+
+		const queriedIds: string[][] = []
+		const storedWrites: Record<string, unknown>[] = []
+		ctx.keyStore.get = async (_type: string, ids: string[]) => {
+			queriedIds.push(ids)
+			return {}
+		}
+
+		ctx.keyStore.set = async (data: { tctoken?: Record<string, unknown> }) => {
+			if (data.tctoken) {
+				storedWrites.push(data.tctoken)
+			}
+		}
+
+		const newerToken = Buffer.from([9, 9, 9])
+		const olderToken = Buffer.from([1, 1, 1])
+		const payload = deflateSync(
+			proto.HistorySync.encode({
+				syncType: proto.HistorySync.HistorySyncType.INITIAL_BOOTSTRAP,
+				conversations: [
+					{ id: lid, tcToken: newerToken, tcTokenTimestamp: 1_700_000_200, tcTokenSenderTimestamp: 1_700_000_150 },
+					{ id: pn, tcToken: olderToken, tcTokenTimestamp: 1_700_000_100 }
+				]
+			}).finish()
+		)
+
+		await processMessage(
+			makeHistoryNotificationMsg('h-dedup', proto.HistorySync.HistorySyncType.INITIAL_BOOTSTRAP, payload),
+			ctx
+		)
+
+		expect(queriedIds[0]).toEqual([lid])
+		expect(storedWrites).toHaveLength(1)
+		expect(storedWrites[0]![lid]).toEqual({
+			token: newerToken,
+			timestamp: '1700000200',
+			senderTimestamp: 1_700_000_150
+		})
+	})
+
+	it('preserves senderTimestamp when a newer tcToken for the same storage JID appears later in the chunk', async () => {
+		const { ctx } = makeCtx()
+		const lid = '123456789@lid'
+		const pn = '5511888888888@s.whatsapp.net'
+
+		ctx.signalRepository.lidMapping.getLIDForPN = async (jid: string) => (jid === pn ? lid : null)
+
+		const storedWrites: Record<string, unknown>[] = []
+		ctx.keyStore.set = async (data: { tctoken?: Record<string, unknown> }) => {
+			if (data.tctoken) {
+				storedWrites.push(data.tctoken)
+			}
+		}
+
+		const olderToken = Buffer.from([1, 1, 1])
+		const newerToken = Buffer.from([9, 9, 9])
+		const payload = deflateSync(
+			proto.HistorySync.encode({
+				syncType: proto.HistorySync.HistorySyncType.INITIAL_BOOTSTRAP,
+				conversations: [
+					{ id: pn, tcToken: olderToken, tcTokenTimestamp: 1_700_000_100, tcTokenSenderTimestamp: 1_700_000_050 },
+					{ id: lid, tcToken: newerToken, tcTokenTimestamp: 1_700_000_200 }
+				]
+			}).finish()
+		)
+
+		await processMessage(
+			makeHistoryNotificationMsg('h-dedup-order', proto.HistorySync.HistorySyncType.INITIAL_BOOTSTRAP, payload),
+			ctx
+		)
+
+		expect(storedWrites).toHaveLength(1)
+		expect(storedWrites[0]![lid]).toEqual({
+			token: newerToken,
+			timestamp: '1700000200',
+			senderTimestamp: 1_700_000_050
+		})
 	})
 })

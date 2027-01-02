@@ -103,6 +103,14 @@ const { makeSession } = await import('../TestUtils/session')
 
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
 
+/** On a busy machine a login takes longer than a short fixed wait */
+const waitForLogins = async (count: number, wait = sleep) => {
+	for (let i = 0; logins < count; i++) {
+		if (i === 1_000) throw new Error('the login did not finish')
+		await wait(5)
+	}
+}
+
 const waitForClose = async (updates: Partial<ConnectionState>[], timeoutMs: number) => {
 	const deadline = Date.now() + timeoutMs
 	while (Date.now() < deadline && !updates.some(u => u.connection === 'close')) {
@@ -132,8 +140,11 @@ const setup = async (config: Partial<Parameters<typeof makeSocket>[0]> = {}) => 
 	}
 
 	const openConnection = async () => {
+		const loginsBefore = logins
 		ws.emit('open')
-		await sleep(20)
+		await waitForLogins(loginsBefore + 1)
+		// the keep-alive starts right after
+		await sleep(0)
 	}
 
 	return {
@@ -401,12 +412,8 @@ const useClock = () => {
 	}
 }
 
-const waitForLogins = async (clock: ReturnType<typeof useClock>, count: number) => {
-	for (let i = 0; logins < count; i++) {
-		if (i === 1_000) throw new Error('the login did not finish')
-		await clock.realSleep(5)
-	}
-
+const waitForLoginsByClock = async (clock: ReturnType<typeof useClock>, count: number) => {
+	await waitForLogins(count, clock.realSleep)
 	await clock.run(0)
 }
 
@@ -436,7 +443,7 @@ describe('keep-alive by the clock', () => {
 
 		ws.emit('open')
 		// the login takes real time but none by the clock
-		await waitForLogins(clock, loginsBefore + 1).catch(async err => {
+		await waitForLoginsByClock(clock, loginsBefore + 1).catch(async err => {
 			clock.restore()
 			await teardown()
 			throw err
@@ -952,6 +959,73 @@ describe('pauses of the process', () => {
 		}
 	})
 
+	it('does not stay stuck reporting pauses after the wall clock jumps forward and then back', async () => {
+		const clock = useClock()
+		let wallOffset = 0
+		const baseNow = Date.now
+		Date.now = () => baseNow() + wallOffset
+		const stop = watchPauses()
+		try {
+			await clock.run(2_000)
+			// Wall clock jumps +1 hour while monotonic setInterval keeps ticking
+			wallOffset = 3_600_000
+			await clock.run(1_000)
+			// Wall clock steps back -1 hour while the watcher is still active
+			wallOffset = 0
+			const afterStepBack = Date.now()
+			// Even before the next look() tick, future pausedAt must not trigger false positives
+			expect(hasPausedSince(afterStepBack)).toBe(false)
+			await clock.run(5_000)
+			expect(hasPausedSince(Date.now() - 1_000)).toBe(false)
+			// Repeat with look() firing before hasPausedSince()
+			wallOffset = 3_600_000
+			await clock.run(1_000)
+			wallOffset = 0
+			await clock.run(2_000)
+			expect(hasPausedSince(Date.now() - 1_000)).toBe(false)
+			// A subsequent real pause is still detected normally
+			const beforeRealPause = Date.now()
+			clock.pause(5_000)
+			expect(hasPausedSince(beforeRealPause)).toBe(true)
+			await clock.run(1_000)
+			expect(hasPausedSince(beforeRealPause)).toBe(true)
+			expect(hasPausedSince(Date.now())).toBe(false)
+		} finally {
+			Date.now = baseNow
+			stop()
+			clock.restore()
+		}
+	})
+
+	it.each([
+		['before', 0],
+		['after', 1_000]
+	])('remembers a pause when the clock is set back a little, %s the next look', async (_, wait) => {
+		const clock = useClock()
+		let wallOffset = 0
+		const baseNow = Date.now
+		Date.now = () => baseNow() + wallOffset
+		const stop = watchPauses()
+		try {
+			await clock.run(2_000)
+			const beforePause = Date.now()
+			clock.pause(10_000)
+			await clock.run(1_000)
+			await clock.run(3_000)
+			const afterPause = Date.now()
+			wallOffset = -6_000
+			await clock.run(wait)
+			expect(hasPausedSince(beforePause)).toBe(true)
+			// setting the clock back is not a pause
+			expect(hasPausedSince(afterPause)).toBe(false)
+			expect(hasPausedSince(Date.now())).toBe(false)
+		} finally {
+			Date.now = baseNow
+			stop()
+			clock.restore()
+		}
+	})
+
 	it('leaves the keep-alive of a new connection alone when the login of the one before finishes late', async () => {
 		const { sock, ws, openConnection, teardown } = await setup({
 			autoConnect: false,
@@ -1001,7 +1075,7 @@ describe('pauses of the process', () => {
 				ws.emit('open')
 			}
 
-			await waitForLogins(clock, loginsBefore + sockets.length)
+			await waitForLoginsByClock(clock, loginsBefore + sockets.length)
 			for (const { deliver } of sockets) {
 				deliver({ tag: 'presence', attrs: { from: '15550000002@s.whatsapp.net' } })
 				await clock.run(0)
